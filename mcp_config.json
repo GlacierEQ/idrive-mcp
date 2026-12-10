@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "idrive": {
+      "command": "idrive-mcp",
+      "args": [
+        "serve"
+      ]
+    }
+  }
+}

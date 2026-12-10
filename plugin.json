@@ -1,0 +1,20 @@
+{
+  "name": "idrive",
+  "displayName": "IDrive MCP",
+  "version": "0.1.0",
+  "description": "Connect AI agents to IDrive Cloud Backup and Cloud Drive via https://mcp.idrive.com/mcp with OAuth token sync, multi-runtime provisioning, and live diagnostics.",
+  "author": {
+    "name": "GlacierEQ",
+    "url": "https://github.com/GlacierEQ/idrive-mcp"
+  },
+  "homepage": "https://www.idrive.com/mcp",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/GlacierEQ/idrive-mcp"
+  },
+  "suggestedPrompts": [
+    "List my backed-up devices in IDrive Cloud Backup",
+    "Search IDrive Cloud Backup for invoice PDFs",
+    "Show recently modified files in my IDrive Cloud Drive"
+  ]
+}
