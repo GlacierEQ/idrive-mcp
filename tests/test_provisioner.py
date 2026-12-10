@@ -25,7 +25,7 @@ class ProvisionerTests(unittest.TestCase):
 
             (home / ".gemini" / "config" / "mcp_config.json").write_text('{"mcpServers":{}}')
             (home / ".gemini" / "settings.json").write_text('{"mcpServers":{}}')
-            (home / ".config" / "kilo" / "kilo.jsonc").write_text('{\n  // comment\n  "mcpServers": {}\n}\n')
+            (home / ".config" / "kilo" / "kilo.jsonc").write_text('{\n  // comment\n  "mcp": {}\n}\n')
             (home / ".cursor" / "mcp.json").write_text('{"mcpServers":{}}')
             (home / ".claude.json").write_text('{"mcpServers":{}}')
             (home / ".config" / "opencode" / "opencode.json").write_text('{"mcp":{"servers":{}}}')
@@ -52,7 +52,7 @@ class ProvisionerTests(unittest.TestCase):
 
             kilo_data = json.loads((home / ".config" / "kilo" / "kilo.jsonc").read_text())
             self.assertEqual(
-                kilo_data["mcpServers"]["idrive"]["command"],
+                kilo_data["mcp"]["idrive"]["command"],
                 ["/usr/local/bin/idrive-mcp", "serve"],
             )
 

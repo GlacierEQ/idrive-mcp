@@ -44,7 +44,7 @@ DEFAULT_RUNTIME_TARGETS: tuple[RuntimeTarget, ...] = (
     RuntimeTarget(
         id="kilo",
         path_rel=".config/kilo/kilo.jsonc",
-        kind="json_mcp_servers",
+        kind="json_kilo",
         description="Kilo Code MCP config",
         use_stdio_bridge=True,
         enabled_key="enabled",
@@ -154,6 +154,22 @@ def _provision_opencode(
     return action
 
 
+def _provision_kilo(
+    path: Path, target: RuntimeTarget, dry_run: bool, bridge_bin: str | None
+) -> str:
+    raw = path.read_text(encoding="utf-8")
+    data = json.loads(_strip_jsonc_comments(raw))
+    servers = data.setdefault("mcp", {})
+    desired = _build_mcp_servers_entry(target, bridge_bin=bridge_bin)
+    if servers.get("idrive") == desired:
+        return "unchanged"
+    action = "updated" if "idrive" in servers else "added"
+    servers["idrive"] = desired
+    if not dry_run:
+        atomic_write_json(path, data)
+    return action
+
+
 def _provision_codex_toml(
     path: Path, _target: RuntimeTarget, dry_run: bool, _bridge_bin: str | None
 ) -> str:
@@ -239,6 +255,7 @@ def provision_workspace_unified(
 
 _HANDLERS: dict[str, Callable[[Path, RuntimeTarget, bool, str | None], str]] = {
     "json_mcp_servers": _provision_json_mcp_servers,
+    "json_kilo": _provision_kilo,
     "json_opencode": _provision_opencode,
     "toml_codex": _provision_codex_toml,
     "yaml_hermes": _provision_hermes_yaml,
@@ -289,6 +306,8 @@ def audit_runtimes(
             raw = path.read_text(encoding="utf-8")
             if target.kind == "json_mcp_servers":
                 configured = "idrive" in json.loads(_strip_jsonc_comments(raw)).get("mcpServers", {})
+            elif target.kind == "json_kilo":
+                configured = "idrive" in json.loads(_strip_jsonc_comments(raw)).get("mcp", {})
             elif target.kind == "json_opencode":
                 configured = "idrive" in json.loads(raw).get("mcp", {}).get("servers", {})
             elif target.kind == "toml_codex":
