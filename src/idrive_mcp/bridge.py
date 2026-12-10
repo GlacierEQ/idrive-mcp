@@ -54,6 +54,118 @@ def serve_stdio(
     return 0  # unreachable after execvpe
 
 
+def _drain_stream(stream: Any, target: list[str]) -> None:
+    """Read lines from a subprocess stream until EOF."""
+    if stream is None:
+        return
+    for line in stream:
+        target.append(line.rstrip("\n"))
+
+
+def _wait_for_lines(
+    proc: subprocess.Popen[str],
+    out_lines: list[str],
+    count: int,
+    timeout_s: float,
+) -> bool:
+    """Poll until out_lines reaches count or the subprocess exits/times out."""
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if len(out_lines) >= count:
+            return True
+        if proc.poll() is not None:
+            return False
+        time.sleep(0.15)
+    return len(out_lines) >= count
+
+
+def _send_rpc(proc: subprocess.Popen[str], payload: dict[str, Any]) -> None:
+    """Write and flush a single JSON-RPC line to the child stdin."""
+    assert proc.stdin is not None
+    proc.stdin.write(json.dumps(payload) + "\n")
+    proc.stdin.flush()
+
+
+def _shutdown_proc(
+    proc: subprocess.Popen[str],
+    t_out: threading.Thread,
+    t_err: threading.Thread,
+) -> None:
+    """Terminate subprocess cleanly and close all stdio pipes."""
+    proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=2)
+    t_out.join(timeout=1)
+    t_err.join(timeout=1)
+    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+
+def _run_probe_sequence(
+    proc: subprocess.Popen[str],
+    out_lines: list[str],
+    call_device_list: bool,
+    timeout_s: float,
+    result: dict[str, Any],
+) -> None:
+    """Execute initialize, tools/list, and optional device-list RPC calls."""
+    _send_rpc(
+        proc,
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "idrive-mcp-doctor", "version": "0.1.0"},
+            },
+        },
+    )
+    if not _wait_for_lines(proc, out_lines, 1, timeout_s):
+        result["error"] = "Timed out or exited waiting for initialize response"
+        return
+
+    init_msg = json.loads(out_lines[0])
+    result["server_info"] = (init_msg.get("result") or {}).get("serverInfo")
+
+    _send_rpc(proc, {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+    _send_rpc(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+    if not _wait_for_lines(proc, out_lines, 2, timeout_s):
+        result["error"] = "Timed out waiting for tools/list response"
+        return
+
+    tools_msg = json.loads(out_lines[1])
+    tools = (tools_msg.get("result") or {}).get("tools") or []
+    result["tools"] = [t.get("name") for t in tools if isinstance(t, dict)]
+
+    if call_device_list:
+        _send_rpc(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "cloud_backup_list_devices", "arguments": {}},
+            },
+        )
+        if _wait_for_lines(proc, out_lines, 3, timeout_s):
+            call_res = json.loads(out_lines[2]).get("result") or {}
+            is_err = bool(call_res.get("isError"))
+            result["devices_check"] = {"ok": not is_err, "is_error": is_err}
+        else:
+            result["devices_check"] = {"ok": False, "error": "timeout"}
+
+    result["ok"] = bool(result["server_info"]) and len(result["tools"]) > 0
+
+
 def probe_stdio_server(
     command: list[str] | None = None,
     url: str = IDRIVE_MCP_URL,
@@ -77,32 +189,10 @@ def probe_stdio_server(
     )
     out_lines: list[str] = []
     err_lines: list[str] = []
-
-    def _drain(stream: Any, target: list[str]) -> None:
-        if stream is None:
-            return
-        for line in stream:
-            target.append(line.rstrip("\n"))
-
-    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_lines), daemon=True)
-    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_lines), daemon=True)
+    t_out = threading.Thread(target=_drain_stream, args=(proc.stdout, out_lines), daemon=True)
+    t_err = threading.Thread(target=_drain_stream, args=(proc.stderr, err_lines), daemon=True)
     t_out.start()
     t_err.start()
-
-    def _wait_for(count: int) -> bool:
-        deadline = time.time() + timeout_s
-        while time.time() < deadline:
-            if len(out_lines) >= count:
-                return True
-            if proc.poll() is not None:
-                return False
-            time.sleep(0.15)
-        return len(out_lines) >= count
-
-    def _send(payload: dict[str, Any]) -> None:
-        assert proc.stdin is not None
-        proc.stdin.write(json.dumps(payload) + "\n")
-        proc.stdin.flush()
 
     result: dict[str, Any] = {
         "command": cmd,
@@ -112,71 +202,9 @@ def probe_stdio_server(
         "devices_check": None,
         "stderr_tail": [],
     }
-
     try:
-        _send(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {},
-                    "clientInfo": {"name": "idrive-mcp-doctor", "version": "0.1.0"},
-                },
-            }
-        )
-        if not _wait_for(1):
-            result["error"] = "Timed out or exited waiting for initialize response"
-            return result
-
-        init_msg = json.loads(out_lines[0])
-        result["server_info"] = (init_msg.get("result") or {}).get("serverInfo")
-
-        _send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
-        _send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        if not _wait_for(2):
-            result["error"] = "Timed out waiting for tools/list response"
-            return result
-
-        tools_msg = json.loads(out_lines[1])
-        tools = (tools_msg.get("result") or {}).get("tools") or []
-        result["tools"] = [t.get("name") for t in tools if isinstance(t, dict)]
-
-        if call_device_list:
-            _send(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "tools/call",
-                    "params": {"name": "cloud_backup_list_devices", "arguments": {}},
-                }
-            )
-            if _wait_for(3):
-                call_msg = json.loads(out_lines[2])
-                call_res = call_msg.get("result") or {}
-                result["devices_check"] = {
-                    "ok": not bool(call_res.get("isError")),
-                    "is_error": bool(call_res.get("isError")),
-                }
-            else:
-                result["devices_check"] = {"ok": False, "error": "timeout"}
-
-        result["ok"] = bool(result["server_info"]) and len(result["tools"]) > 0
+        _run_probe_sequence(proc, out_lines, call_device_list, timeout_s, result)
         return result
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=2)
-        t_out.join(timeout=1)
-        t_err.join(timeout=1)
-        for pipe in (proc.stdin, proc.stdout, proc.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
+        _shutdown_proc(proc, t_out, t_err)
         result["stderr_tail"] = err_lines[-10:]

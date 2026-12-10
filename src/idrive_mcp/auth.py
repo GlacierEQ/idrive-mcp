@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .constants import (
     CODEX_IDRIVE_ACCOUNT_PREFIX,
@@ -137,7 +137,7 @@ def _expires_at_ms(entry: dict[str, Any] | None) -> int:
 def sync_from_keychain(
     url: str = IDRIVE_MCP_URL,
     auth_dir: Path = DEFAULT_MCP_AUTH_DIR,
-    keychain_reader=read_codex_keychain_credential,
+    keychain_reader: Callable[[], dict[str, Any] | None] = read_codex_keychain_credential,
 ) -> dict[str, Any]:
     """Sync fresher IDrive OAuth credentials from Keychain into mcp-remote cache.
 
